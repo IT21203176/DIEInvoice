@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
-import type { ColumnDefinition, PartyRecord } from "../types";
+import type { ColumnDefinition, PartyRecord, InvoiceRecord } from "../types";
 import { computeTotals, formatAmount, toDateInput, toNumber } from "../format";
 import AddColumnModal from "../components/AddColumnModal";
 import HomeIcon from "../components/HomeIcon";
 import MsCombobox from "../components/MsCombobox";
+import VesselCombobox from "../components/VesselCombobox";
+
+const PORT_OPTIONS = ["HIPG", "SLPA - CMB", "SLPA - TRINCO"];
 
 function emptyValues(columns: ColumnDefinition[]) {
   const today = new Date().toISOString().slice(0, 10);
@@ -60,6 +63,7 @@ function MoneyInput({
 
 export default function RecordsPage() {
   const navigate = useNavigate();
+  const formRef = useRef<HTMLElement>(null);
   const [columns, setColumns] = useState<ColumnDefinition[]>([]);
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState(true);
@@ -68,6 +72,7 @@ export default function RecordsPage() {
   const [addColOpen, setAddColOpen] = useState(false);
   const [editingCol, setEditingCol] = useState<ColumnDefinition | null>(null);
   const [parties, setParties] = useState<PartyRecord[]>([]);
+  const [vesselNames, setVesselNames] = useState<string[]>([]);
 
   const visibleColumns = useMemo(() => {
     const seen = new Set<string>();
@@ -116,6 +121,32 @@ export default function RecordsPage() {
 
   useEffect(() => {
     void loadColumns();
+  }, []);
+
+  // Build the vessel suggestion list from previously saved invoices
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res: unknown = await api.listInvoices("");
+        // The response is an object; find the array of invoices inside it
+        const invoices = (
+          Array.isArray(res)
+            ? res
+            : (Object.values(res as Record<string, unknown>).find(Array.isArray) ?? [])
+        ) as InvoiceRecord[];
+  
+        const unique = new Map<string, string>();
+        for (const inv of invoices) {
+          const name = String(inv.values?.vessel ?? "").trim();
+          if (name && !unique.has(name.toLowerCase())) {
+            unique.set(name.toLowerCase(), name);
+          }
+        }
+        setVesselNames([...unique.values()].sort((a, b) => a.localeCompare(b)));
+      } catch {
+        // Suggestions are optional: the form still works if this fails
+      }
+    })();
   }, []);
 
   function setField(key: string, value: unknown) {
@@ -183,6 +214,31 @@ export default function RecordsPage() {
         />
       );
     }
+    if (col.key === "vessel") {
+      return (
+        <VesselCombobox
+          value={String(values.vessel ?? "")}
+          suggestions={vesselNames}
+          onChange={(name) => setField("vessel", name)}
+        />
+      );
+    }
+    if (col.key === "port") {
+      return (
+        <select
+          value={String(values.port ?? "")}
+          onChange={(e) => setField("port", e.target.value)}
+          className="w-full bg-transparent px-2 py-2 outline-none"
+        >
+          <option value="">Select port</option>
+          {PORT_OPTIONS.map((port) => (
+            <option key={port} value={port}>
+              {port}
+            </option>
+          ))}
+        </select>
+      );
+    }
     if (col.type === "date") {
       return (
         <input
@@ -212,6 +268,36 @@ export default function RecordsPage() {
         <td className="px-1 py-0 align-middle">{renderFieldInput(col)}</td>
       </tr>
     ));
+  }
+
+  function handleEnterNavigation(e: React.KeyboardEvent<HTMLElement>) {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    // Let components like MsCombobox use Enter for their own purpose first
+    if (e.defaultPrevented) return;
+
+    const target = e.target as HTMLElement;
+    if (target.tagName !== "INPUT" && target.tagName !== "SELECT") return;
+
+    const fields = Array.from(
+      formRef.current?.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+        "input:not([type=hidden]):not([type=checkbox]):not([disabled]):not([readonly]), select:not([disabled])"
+      ) ?? []
+    );
+    const index = fields.indexOf(target as HTMLInputElement | HTMLSelectElement);
+    if (index === -1) return;
+
+    e.preventDefault();
+    const next = fields[index + 1];
+    if (next) {
+      next.focus();
+      if (next instanceof HTMLInputElement) {
+        try {
+          next.select(); // not supported on date inputs, so wrapped in try
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   }
 
   return (
@@ -275,8 +361,12 @@ export default function RecordsPage() {
             Loading form…
           </div>
         ) : (
-          <section className="overflow-hidden rounded-lg border border-black/10 bg-white shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-navy px-4 py-3 text-white">
+          <section
+            ref={formRef}
+            onKeyDown={handleEnterNavigation}
+            className="rounded-lg border border-black/10 bg-white shadow-sm"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg bg-navy px-4 py-3 text-white">
               <div className="text-sm font-semibold">New invoice</div>
               <button
                 disabled={saving}

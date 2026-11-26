@@ -219,18 +219,22 @@ export default function InvoiceDocument({
         </Highlight>
       </div>
 
-      <div className="mt-5 grid grid-cols-3 items-end gap-4">
+      {/* Invoice number row */}
+      <div className="mt-5">
+        INV #{" "}
+        <Field
+          editing={editing}
+          value={String(values.invoiceNo ?? "")}
+          onChange={(v) => onChange("invoiceNo", v)}
+          className="font-bold"
+        />
+      </div>
+
+      {/* Description | Chassis No. | Vessel  — all titles and data share the same rows */}
+      <div className="mt-3 grid grid-cols-3 items-start gap-4">
         <div>
-          <div>
-            INV #{" "}
-            <Field
-              editing={editing}
-              value={String(values.invoiceNo ?? "")}
-              onChange={(v) => onChange("invoiceNo", v)}
-              className="font-bold"
-            />
-          </div>
-          <div className="mt-3 font-bold uppercase">
+          <div className="font-bold underline">DESCRIPTION</div>
+          <div className="mt-1 font-bold uppercase">
             <Field
               editing={editing}
               value={String(values.vehicle ?? "")}
@@ -240,7 +244,7 @@ export default function InvoiceDocument({
           </div>
         </div>
         <div className="text-center">
-          <div className="font-bold underline">DESCRIPTION</div>
+          <div className="font-bold underline">CHASSIS NO.</div>
           <div className="mt-1 font-bold">
             <Field
               editing={editing}

@@ -6,6 +6,19 @@ import { api } from "../api";
 import type { AppSettings, ColumnDefinition, InvoiceRecord, PartyRecord } from "../types";
 import InvoiceDocument from "../components/InvoiceDocument";
 
+// Minimal typing for the File System Access API (not yet in all TS DOM libs)
+type SaveFilePickerWindow = Window & {
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string;
+    types?: { description?: string; accept: Record<string, string[]> }[];
+  }) => Promise<{
+    createWritable: () => Promise<{
+      write: (data: Blob) => Promise<void>;
+      close: () => Promise<void>;
+    }>;
+  }>;
+};
+
 export default function InvoicePage() {
   const { id } = useParams<{ id: string }>();
   const [record, setRecord] = useState<InvoiceRecord | null>(null);
@@ -67,6 +80,7 @@ export default function InvoicePage() {
     const sheet = document.getElementById("invoice-sheet");
     if (!sheet) return;
     setBusy(true);
+    setError("");
     try {
       const canvas = await html2canvas(sheet, {
         scale: 2,
@@ -86,8 +100,39 @@ export default function InvoicePage() {
       const pageWidth = pdf.internal.pageSize.getWidth();
       const pageHeight = pdf.internal.pageSize.getHeight();
       pdf.addImage(img, "PNG", 0, 0, pageWidth, pageHeight);
+
       const no = String(draft.invoiceNo || record?.values.invoiceNo || "invoice");
-      pdf.save(`DIASON-Invoice-${no}.pdf`);
+      const fileName = `DIASON-Invoice-${no}.pdf`;
+      const pdfBlob = pdf.output("blob");
+
+      const picker = (window as SaveFilePickerWindow).showSaveFilePicker;
+
+      if (picker) {
+        // Chrome / Edge / Opera: open a native "Save As" dialog
+        try {
+          const handle = await picker.call(window, {
+            suggestedName: fileName,
+            types: [
+              {
+                description: "PDF Document",
+                accept: { "application/pdf": [".pdf"] },
+              },
+            ],
+          });
+          const writable = await handle.createWritable();
+          await writable.write(pdfBlob);
+          await writable.close();
+        } catch (err) {
+          // User pressed Cancel in the Save dialog: do nothing
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          throw err;
+        }
+      } else {
+        // Fallback for browsers without the File System Access API (Firefox, Safari)
+        pdf.save(fileName);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save PDF");
     } finally {
       setBusy(false);
     }
