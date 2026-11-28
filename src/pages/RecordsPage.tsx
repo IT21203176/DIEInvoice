@@ -20,6 +20,22 @@ function emptyValues(columns: ColumnDefinition[]) {
   return values;
 }
 
+// "  522 " and "522" are treated as the same invoice number
+function normalizeInvoiceNo(value: unknown): string {
+  return String(value ?? "").trim().toLowerCase();
+}
+
+// Loads EVERY page of invoices (the list API returns at most 50 per page)
+async function fetchAllInvoices(): Promise<InvoiceRecord[]> {
+  const first = await api.listInvoices("", 1);
+  let all = [...first.items];
+  for (let p = 2; p <= first.pages; p++) {
+    const next = await api.listInvoices("", p);
+    all = all.concat(next.items);
+  }
+  return all;
+}
+
 function MoneyInput({
   value,
   onChange,
@@ -73,6 +89,7 @@ export default function RecordsPage() {
   const [editingCol, setEditingCol] = useState<ColumnDefinition | null>(null);
   const [parties, setParties] = useState<PartyRecord[]>([]);
   const [vesselNames, setVesselNames] = useState<string[]>([]);
+  const [existingInvoiceNos, setExistingInvoiceNos] = useState<Set<string>>(new Set());
 
   const visibleColumns = useMemo(() => {
     const seen = new Set<string>();
@@ -101,6 +118,9 @@ export default function RecordsPage() {
 
   const totals = useMemo(() => computeTotals(values, columns), [values, columns]);
 
+  const typedInvoiceNo = normalizeInvoiceNo(values.invoiceNo);
+  const invoiceNoExists = typedInvoiceNo !== "" && existingInvoiceNos.has(typedInvoiceNo);
+
   async function loadColumns() {
     setLoading(true);
     setError("");
@@ -123,28 +143,26 @@ export default function RecordsPage() {
     void loadColumns();
   }, []);
 
-  // Build the vessel suggestion list from previously saved invoices
+  // Load all saved invoices once: used for vessel suggestions AND the duplicate invoice-number check
   useEffect(() => {
     void (async () => {
       try {
-        const res: unknown = await api.listInvoices("");
-        // The response is an object; find the array of invoices inside it
-        const invoices = (
-          Array.isArray(res)
-            ? res
-            : (Object.values(res as Record<string, unknown>).find(Array.isArray) ?? [])
-        ) as InvoiceRecord[];
-  
+        const invoices = await fetchAllInvoices();
+
         const unique = new Map<string, string>();
+        const nos = new Set<string>();
         for (const inv of invoices) {
           const name = String(inv.values?.vessel ?? "").trim();
           if (name && !unique.has(name.toLowerCase())) {
             unique.set(name.toLowerCase(), name);
           }
+          const no = normalizeInvoiceNo(inv.values?.invoiceNo);
+          if (no) nos.add(no);
         }
         setVesselNames([...unique.values()].sort((a, b) => a.localeCompare(b)));
+        setExistingInvoiceNos(nos);
       } catch {
-        // Suggestions are optional: the form still works if this fails
+        // Suggestions / duplicate hint are optional: the form still works if this fails
       }
     })();
   }, []);
@@ -154,9 +172,24 @@ export default function RecordsPage() {
   }
 
   async function saveRecord() {
-    setSaving(true);
     setError("");
+
+    if (invoiceNoExists) {
+      setError(`Invoice No. "${String(values.invoiceNo).trim()}" already exists. Please enter a different number.`);
+      return;
+    }
+
+    setSaving(true);
     try {
+      // Re-check with fresh data right before saving, in case a record was added meanwhile
+      const latest = await fetchAllInvoices();
+      const latestNos = new Set(latest.map((inv) => normalizeInvoiceNo(inv.values?.invoiceNo)).filter(Boolean));
+      setExistingInvoiceNos(latestNos);
+      if (typedInvoiceNo && latestNos.has(typedInvoiceNo)) {
+        setError(`Invoice No. "${String(values.invoiceNo).trim()}" already exists. Please enter a different number.`);
+        return;
+      }
+
       const created = await api.createInvoice({ values });
       navigate(`/invoice/${created.id}`);
     } catch (err) {
@@ -239,6 +272,25 @@ export default function RecordsPage() {
         </select>
       );
     }
+    if (col.key === "invoiceNo") {
+      return (
+        <div className="flex items-center gap-2">
+          <input
+            value={String(values.invoiceNo ?? "")}
+            onChange={(e) => setField("invoiceNo", e.target.value)}
+            aria-invalid={invoiceNoExists}
+            className={`min-w-0 flex-1 bg-transparent px-2 py-2 outline-none ${
+              invoiceNoExists ? "text-red-700" : ""
+            }`}
+          />
+          {invoiceNoExists && (
+            <span role="alert" className="shrink-0 whitespace-nowrap pr-2 text-xs font-medium text-red-600">
+              ⚠ Already exists
+            </span>
+          )}
+        </div>
+      );
+    }
     if (col.type === "date") {
       return (
         <input
@@ -262,12 +314,15 @@ export default function RecordsPage() {
   }
 
   function renderRows(cols: ColumnDefinition[]) {
-    return cols.map((col) => (
-      <tr key={col.key} className="h-11 border-t border-black/10">
-        <th className="w-[40%] bg-paper/80 px-3 py-0 text-left align-middle font-medium text-navy">{renderLabel(col)}</th>
-        <td className="px-1 py-0 align-middle">{renderFieldInput(col)}</td>
-      </tr>
-    ));
+    return cols.map((col) => {
+      const dup = col.key === "invoiceNo" && invoiceNoExists;
+      return (
+        <tr key={col.key} className={`h-11 border-t border-black/10 ${dup ? "bg-red-50" : ""}`}>
+          <th className="w-[40%] bg-paper/80 px-3 py-0 text-left align-middle font-medium text-navy">{renderLabel(col)}</th>
+          <td className="px-1 py-0 align-middle">{renderFieldInput(col)}</td>
+        </tr>
+      );
+    });
   }
 
   function handleEnterNavigation(e: React.KeyboardEvent<HTMLElement>) {
@@ -369,8 +424,9 @@ export default function RecordsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg bg-navy px-4 py-3 text-white">
               <div className="text-sm font-semibold">New invoice</div>
               <button
-                disabled={saving}
+                disabled={saving || invoiceNoExists}
                 onClick={() => void saveRecord()}
+                title={invoiceNoExists ? "This Invoice No. already exists" : undefined}
                 className="rounded bg-gold px-3 py-1.5 text-sm font-semibold text-navy disabled:opacity-50"
               >
                 {saving ? "Saving…" : "Save Invoice"}
